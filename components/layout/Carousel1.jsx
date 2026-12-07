@@ -1,705 +1,270 @@
 "use client";
 
-import { Fragment, useRef, useState } from "react";
+import { forwardRef, useImperativeHandle, useRef } from "react";
 import gsap from "gsap";
-import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { useGSAP } from "@gsap/react";
-import { ArrowLeft, ArrowRight, Heart } from "lucide-react";
+import { ArrowLeft, ArrowRight } from "lucide-react";
 
-gsap.registerPlugin(ScrollTrigger, useGSAP);
-
-const photo = (id) =>
-  `https://images.unsplash.com/${id}?w=900&q=80&auto=format&fit=crop`;
-
-// Each item can have an optional `cutout`: the SAME photo with a transparent
-// background (PNG/WebP, same dimensions as `src`). On scroll the top carousel
-// crossfades from `src` to `cutout`. Items without a cutout keep their photo.
-// e.g. { src: "/models/1.jpg", cutout: "/models/1-cutout.png", ... }
-const DEFAULT_ITEMS = [
-  {
-    src: "/images/girl-1.png",
-    cutout: "/images/girl-1-no.png",
-    alt: "Model in an off-shoulder black gown",
-    title: "Noir Enchanté Gown",
-    price: "€120",
-    rating: "4.9",
-  },
-  {
-    src: "/images/girl-2.png",
-    cutout: "/images/girl-2-no.png",
-    alt: "Model in a black corset dress",
-    title: "Velvet Noir Corset",
-    price: "€135",
-    rating: "4.8",
-  },
-  {
-    src: "/images/girl-3.png",
-    cutout: "/images/girl-3-no.png",
-    alt: "Model in a black gown with a slit",
-    title: "Midnight Slit Dress",
-    price: "€145",
-    rating: "5.0",
-  },
-  {
-    src: "/images/girl-4.png",
-    cutout: "/images/girl-4-no.png",
-    alt: "Model in a short black dress",
-    title: "Obsidian Mini Dress",
-    price: "€110",
-    rating: "4.7",
-  },
-  {
-    src: "/images/girl-5.png",
-    cutout: "/images/girl-5-no.png",
-    alt: "Model in a structured black dress",
-    title: "Sculpted Evening Coat",
-    price: "€160",
-    rating: "4.9",
-  },
-];
+gsap.registerPlugin(useGSAP);
 
 /*
-  Per-slot layout, left -> right.
+  One entry per slot, left -> right.
   w      = relative width (the row is scaled to fill the stage)
   ratio  = height / width
   y      = resting vertical offset in px (positive = lower)
-  rotY   = 3D tilt (left slots tilt one way, right slots the other)
-  rotZ   = slight roll
-  group  = scroll reveal order: 0 = middle, 1 = the two beside it, 2 = the two edges
+  rotY   = 3D tilt, rotZ = slight roll
+  group  = reveal order: 0 = middle, 1 = beside the middle, 2 = edges
+  blur   = blur strength in % for that slot (0 = sharp middle, 10 = beside it, 20 = corners)
 */
-const LAYOUT = [
-  { w: 14, ratio: 1.95, y: 10, rotY: 16, rotZ: -2, group: 2 },
-  { w: 16.5, ratio: 1.9, y: -10, rotY: 9, rotZ: -1, group: 1 },
-  { w: 21, ratio: 1.58, y: 60, rotY: 0, rotZ: 0, group: 0 },
-  { w: 16.5, ratio: 1.9, y: -10, rotY: -9, rotZ: 1, group: 1 },
-  { w: 14, ratio: 1.95, y: 10, rotY: -16, rotZ: 2, group: 2 },
+export const LAYOUT = [
+  { w: 14, ratio: 1.95, y: 10, rotY: 16, rotZ: -2, group: 2, blur: 20 },
+  { w: 16.5, ratio: 1.9, y: -10, rotY: 9, rotZ: -1, group: 1, blur: 10 },
+  { w: 21, ratio: 1.58, y: 60, rotY: 0, rotZ: 0, group: 0, blur: 0 },
+  { w: 16.5, ratio: 1.9, y: -10, rotY: -9, rotZ: 1, group: 1, blur: 10 },
+  { w: 14, ratio: 1.95, y: 10, rotY: -16, rotZ: 2, group: 2, blur: 20 },
 ];
 
-const N = LAYOUT.length;
+export const N = LAYOUT.length;
 const NAV_DURATION = 0.95;
+const FILL = 0.82; // share of the stage width the row fills (raise = wider cards)
+const MAX_H_VH = 42; // card height cap in vh (raise = taller cards)
 
-// How much of the stage width the top row fills (desktop) and the height cap in vh.
-// Raise FILL for wider cards, raise MAX_H_VH for taller ones.
-const FILL = 0.82;
-const MAX_H_VH = 42;
+// Blur is stored per slot, so a card sharpens/softens as it moves between slots.
+// 1% of blur = 0.2px, so 10% -> 2px and 20% -> 4px. Change to taste.
+const BLUR_PX_PER_PERCENT = 0.2;
+export const blurPx = (slot) => LAYOUT[slot].blur * BLUR_PX_PER_PERCENT;
 
-const FONT_IMPORT = `@import url('https://fonts.googleapis.com/css2?family=Marcellus&display=swap');`;
+// Slot a card occupies when `active` is the first card
+export const slotOf = (card, active) => (card - active + N) % N;
 
-const DESC_TEXT =
-  "We craft dresses that move with grace and speak with style. From timeless classics to modern silhouettes, made to make every woman feel effortlessly beautiful.";
-const TITLE_TEXT = "Designed to make an entrance.";
+// Split elements into [middle], [beside the middle], [edges]
+export const byGroup = (els) =>
+  [0, 1, 2].map((g) => els.filter((_, i) => LAYOUT[i].group === g));
 
-// Splits text into per-character spans so GSAP can reveal it letter by letter.
-// Words stay unbreakable so wrapping looks the same as plain text.
-function SplitChars({ text }) {
-  const words = text.split(" ");
-  return (
-    <>
-      <span className="sr-only">{text}</span>
-      {words.map((word, wi) => (
-        <Fragment key={wi}>
-          <span aria-hidden="true" className="inline-block whitespace-nowrap">
-            {word.split("").map((ch, ci) => (
-              <span
-                key={ci}
-                data-char
-                className="inline-block opacity-0 will-change-transform"
-              >
-                {ch}
-              </span>
-            ))}
-          </span>
-          {wi < words.length - 1 && " "}
-        </Fragment>
-      ))}
-    </>
-  );
+/*
+  Move `el` to `target` on timeline `tl`. A card that wraps around (jumps from
+  one end of the row to the other) exits one side and re-enters from the other.
+  Shared by both carousels so they move identically.
+*/
+export function travel(tl, el, { from, to, dir, target, shift }) {
+  if (Math.abs(to - from) <= 1) {
+    tl.to(el, { ...target, duration: NAV_DURATION, ease: "power3.inOut" }, 0);
+    return;
+  }
+  const out = dir > 0 ? -1 : 1;
+  const { x, ...rest } = target;
+  const outDur = NAV_DURATION * 0.4;
+  const inDur = NAV_DURATION * 0.6;
+  tl.to(
+    el,
+    { x: gsap.getProperty(el, "x") + out * shift, opacity: 0, duration: outDur, ease: "power2.in" },
+    0
+  )
+    .set(el, { ...rest, x: x - out * shift }, outDur)
+    .to(el, { x, opacity: 1, duration: inDur, ease: "power3.out" }, outDur);
 }
 
-// Pixel geometry for every slot, fitted to the stage width
-function getSlots(containerW) {
-  const vh = window.innerHeight / 100;
+// Pixel geometry (as GSAP props) for every slot, fitted to the stage width
+function getSlots(stageW) {
   const mobile = window.innerWidth < 768;
-  const gap = mobile ? 0 : Math.max(16, containerW * 0.022);
-  const fill = mobile ? 1 : FILL;
+  const gap = mobile ? 0 : Math.max(16, stageW * 0.022);
+  const units = LAYOUT.reduce((sum, l) => sum + l.w, 0);
+  const unit = (stageW * (mobile ? 1 : FILL) - gap * (N - 1)) / units;
 
-  const unitsW = LAYOUT.reduce((a, l) => a + l.w, 0);
-  const unit = (containerW * fill - gap * (N - 1)) / unitsW;
-
-  const w = LAYOUT.map((l) => l.w * unit);
-  let h = LAYOUT.map((l, i) => w[i] * l.ratio);
   // Only heights are capped, so a capped card gets wider instead of shrinking
-  const g = Math.min(1, (vh * MAX_H_VH) / Math.max(...h));
-  h = h.map((v) => v * g);
+  const heights = LAYOUT.map((l) => l.w * unit * l.ratio);
+  const shrink = Math.min(1, (window.innerHeight * MAX_H_VH) / 100 / Math.max(...heights));
 
-  const total = w.reduce((a, b) => a + b, 0) + gap * (N - 1);
-  let cursor = -total / 2;
-
+  let left = -(units * unit + gap * (N - 1)) / 2;
   return LAYOUT.map((l, i) => {
-    const x = cursor + w[i] / 2;
-    cursor += w[i] + gap;
-    return {
-      x,
+    const width = l.w * unit;
+    const slot = {
+      x: left + width / 2,
       y: l.y,
-      w: w[i],
-      h: h[i],
-      rotY: l.rotY,
-      rotZ: l.rotZ,
-      z: 3 - Math.abs(i - 2),
+      width,
+      height: heights[i] * shrink,
+      "--ry": l.rotY, // tilt (deg), applied by the card's CSS transform
+      "--rz": l.rotZ,
+      z: 3 - Math.abs(i - 2), // stacking order, centre on top
+      "--b": blurPx(i), // this slot's blur in px, read by the card's CSS filter
     };
+    left += width + gap;
+    return slot;
   });
 }
 
-// Which slot a given card occupies for a given active index
-const slotOf = (cardId, active) => (cardId - active + N) % N;
-
-export default function CircularCarousel({
-  items = DEFAULT_ITEMS,
-  scrollLength = 1.8,
-  className = "",
-}) {
-  const sectionRef = useRef(null);
-  const wipeRef = useRef(null);
+/*
+  Top carousel: tilted photo cards + Prev/Next buttons.
+  HeroSection owns the timelines; this component adds its part through the ref:
+    addIntro(tl)         cards jump up on load
+    addScroll(tl)        glide up, photo -> cutout crossfade, buttons appear
+    navigate(tl, dir)    move every card to its neighbouring slot
+*/
+const Carousel1 = forwardRef(function Carousel1({ items, onPrev, onNext }, ref) {
+  const rootRef = useRef(null);
   const stageRef = useRef(null);
-  const wrapRefs = useRef([]); // top: scroll-entrance + z-order layer
-  const poseRefs = useRef([]); // top: slot position / size / tilt layer
-  const baseImgRefs = useRef([]); // top: original photo layer
-  const cutImgRefs = useRef([]); // top: transparent-bg (cutout) layer
-  const cellRefs = useRef([]); // bottom: nav slide layer
-  const cellInnerRefs = useRef([]); // bottom: scroll-entrance layer
-  const textBlockRef = useRef(null);
-  const descRef = useRef(null);
-  const titleRef = useRef(null);
-  const topStageRef = useRef(null);
   const controlsRef = useRef(null);
-  const bottomStripRef = useRef(null);
+  const active = useRef(0);
 
-  const activeRef = useRef(0);
-  const busyRef = useRef(false);
+  const q = (selector) => [...rootRef.current.querySelectorAll(selector)];
+  const getStageSlots = () => getSlots(stageRef.current.clientWidth);
 
-  const [likedIds, setLikedIds] = useState({});
-
-  const list =
-    items && items.length >= N ? items.slice(0, N) : DEFAULT_ITEMS;
-
-  const toggleLike = (id) => {
-    setLikedIds((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
-
-  // Snap every top card to the slot it belongs in (no animation)
-  const applyPose = (active) => {
-    if (!stageRef.current) return;
-    const slots = getSlots(stageRef.current.clientWidth);
-    poseRefs.current.forEach((el, id) => {
-      if (!el) return;
-      const s = slots[slotOf(id, active)];
-      gsap.set(wrapRefs.current[id], { zIndex: s.z });
-      gsap.set(el, {
-        xPercent: -50,
-        yPercent: -50,
-        x: s.x,
-        y: s.y,
-        width: s.w,
-        height: s.h,
-        rotationY: s.rotY,
-        rotationZ: s.rotZ,
-        transformPerspective: 1400,
-        transformOrigin: "50% 50%",
-        force3D: true,
-      });
+  // Snap every card to its slot (no animation)
+  const layout = () => {
+    const slots = getStageSlots();
+    q("[data-pose]").forEach((pose, id) => {
+      const { z, ...props } = slots[slotOf(id, active.current)];
+      gsap.set(pose.parentElement, { zIndex: z });
+      gsap.set(pose, { xPercent: -50, yPercent: -50, force3D: true, ...props });
     });
   };
 
-  // Snap every bottom cell to its slot. Cells sit in a 5-column grid in card
-  // order, so the offset is just (slot - own column) * column width.
-  const applyStrip = (active) => {
-    const first = cellRefs.current[0];
-    if (!first) return;
-    const cw = first.offsetWidth;
-    cellRefs.current.forEach((el, id) => {
-      if (!el) return;
-      gsap.set(el, { x: (slotOf(id, active) - id) * cw });
-    });
-  };
-
-  const { contextSafe } = useGSAP(
+  useGSAP(
     () => {
-      const wraps = wrapRefs.current.filter(Boolean);
-      const inners = cellInnerRefs.current.filter(Boolean);
-      if (wraps.length !== N || inners.length !== N) return;
-
-      applyPose(activeRef.current);
-      applyStrip(activeRef.current);
-
-      const onResize = () => {
-        applyPose(activeRef.current);
-        applyStrip(activeRef.current);
-      };
-      window.addEventListener("resize", onResize);
-
-      const mm = gsap.matchMedia();
-
-      mm.add("(prefers-reduced-motion: no-preference)", () => {
-        gsap.set(wraps, { transformPerspective: 1400, force3D: true });
-        gsap.set(controlsRef.current, { autoAlpha: 0, y: 12 });
-        gsap.set(bottomStripRef.current, { opacity: 0, yPercent: 100 });
-        gsap.set(inners, { opacity: 0, y: 70 });
-        gsap.set(wipeRef.current, { yPercent: 100 });
-
-        const tl = gsap.timeline({
-          defaults: { ease: "none" },
-          scrollTrigger: {
-            trigger: sectionRef.current,
-            start: "top top",
-            end: () => `+=${window.innerHeight * scrollLength}`,
-            pin: true,
-            scrub: 1.35,
-            anticipatePin: 1,
-            invalidateOnRefresh: true,
-          },
-        });
-
-        // Phase 1 (no scroll): the five cards jump up on load,
-        // middle -> neighbours -> edges, on a normal time-based timeline.
-        const intro = gsap.timeline({ delay: 0.2 });
-        [0, 1, 2].forEach((group) => {
-          const targets = wraps.filter((_, i) => LAYOUT[i].group === group);
-          intro.fromTo(
-            targets,
-            { y: 240, opacity: 0, rotationX: 12 },
-            {
-              y: 0,
-              opacity: 1,
-              rotationX: 0,
-              duration: 1.1,
-              ease: "power3.out",
-            },
-            group * 0.4
-          );
-        });
-
-        // Text reveal: letters show up one by one while the first card rises
-        const titleChars = titleRef.current.querySelectorAll("[data-char]");
-        const descChars = descRef.current.querySelectorAll("[data-char]");
-        intro.fromTo(
-          titleChars,
-          { opacity: 0, y: 14, filter: "blur(8px)" },
-          {
-            opacity: 1,
-            y: 0,
-            filter: "blur(0px)",
-            duration: 0.6,
-            ease: "power2.out",
-            stagger: 0.05,
-            clearProps: "filter",
-          },
-          0
-        );
-        intro.fromTo(
-          descChars,
-          { opacity: 0, y: 8, filter: "blur(6px)" },
-          {
-            opacity: 1,
-            y: 0,
-            filter: "blur(0px)",
-            duration: 0.5,
-            ease: "power2.out",
-            stagger: 0.014,
-            clearProps: "filter",
-          },
-          0.1
-        );
-
-        // Phase 2 (scroll): everything below is scrubbed, starting at scroll 0.
-        // A soft-edged white panel wipes up from the bottom.
-        const p2 = 0;
-
-        tl.to(
-          wipeRef.current,
-          { yPercent: 0, duration: 1.3, ease: "power2.inOut" },
-          p2
-        );
-
-        // Photo -> transparent cutout crossfade on the top cards, starting as
-        // the white panel passes behind them. The cutout fades in first so the
-        // model never dims mid-fade, then the photo (and card colour) dissolve.
-        const cutIds = [];
-        cutImgRefs.current.forEach((el, i) => el && cutIds.push(i));
-        if (cutIds.length) {
-          const cuts = cutIds.map((i) => cutImgRefs.current[i]);
-          const bases = cutIds.map((i) => baseImgRefs.current[i]);
-          const poses = cutIds.map((i) => poseRefs.current[i]);
-
-          tl.to(
-            cuts,
-            {
-              opacity: 1,
-              duration: 0.5,
-              ease: "power1.out",
-              stagger: { each: 0.08, from: "center" },
-            },
-            p2 + 0.5
-          );
-          tl.to(
-            bases,
-            {
-              opacity: 0,
-              duration: 0.6,
-              ease: "power1.inOut",
-              stagger: { each: 0.08, from: "center" },
-            },
-            p2 + 0.7
-          );
-          tl.to(
-            poses,
-            {
-              backgroundColor: "rgba(21,23,26,0)",
-              duration: 0.6,
-              ease: "power1.inOut",
-              stagger: { each: 0.08, from: "center" },
-            },
-            p2 + 0.7
-          );
-        }
-
-        // Headline + description get swallowed as the white reaches them
-        tl.to(
-          textBlockRef.current,
-          { y: -150, opacity: 0, duration: 0.8, ease: "sine.inOut" },
-          p2 + 0.5
-        );
-
-        // Carousel glides up into the text slot
-        tl.to(
-          topStageRef.current,
-          {
-            y: () => -Math.round(window.innerHeight * 0.17),
-            duration: 1.0,
-            ease: "sine.inOut",
-          },
-          p2 + 0.3
-        );
-
-        // Product strip rises...
-        tl.to(
-          bottomStripRef.current,
-          { yPercent: 0, opacity: 1, duration: 1.0, ease: "sine.out" },
-          p2 + 0.45
-        );
-
-        // ...and its five cards jump up the same way: middle -> neighbours -> edges
-        [0, 1, 2].forEach((group) => {
-          const targets = inners.filter((_, i) => LAYOUT[i].group === group);
-          tl.to(
-            targets,
-            { y: 0, opacity: 1, duration: 0.7, ease: "power2.out" },
-            p2 + 0.65 + group * 0.25
-          );
-        });
-
-        tl.to(
-          controlsRef.current,
-          { autoAlpha: 1, y: 0, duration: 0.6, ease: "sine.out" },
-          p2 + 0.9
-        );
-
-        tl.to({}, { duration: 0.5 });
-      });
-
-      mm.add("(prefers-reduced-motion: reduce)", () => {
-        gsap.set(wipeRef.current, { yPercent: 0 });
-        gsap.set(textBlockRef.current, { opacity: 0, y: -150 });
-        gsap.set(topStageRef.current, {
-          y: -Math.round(window.innerHeight * 0.17),
-        });
-        gsap.set(controlsRef.current, { autoAlpha: 1, y: 0 });
-        gsap.set(bottomStripRef.current, { yPercent: 0, opacity: 1 });
-        gsap.set(wraps, { opacity: 1, y: 0 });
-        gsap.set(inners, { opacity: 1, y: 0 });
-        gsap.set(sectionRef.current.querySelectorAll("[data-char]"), { opacity: 1 });
-        cutImgRefs.current.forEach((el, i) => {
-          if (!el) return;
-          gsap.set(el, { opacity: 1 });
-          gsap.set(baseImgRefs.current[i], { opacity: 0 });
-          gsap.set(poseRefs.current[i], { backgroundColor: "rgba(21,23,26,0)" });
-        });
-      });
-
-      return () => {
-        window.removeEventListener("resize", onResize);
-        mm.revert();
-      };
+      layout();
+      window.addEventListener("resize", layout);
+      return () => window.removeEventListener("resize", layout);
     },
-    { scope: sectionRef, dependencies: [scrollLength] }
+    { scope: rootRef }
   );
 
-  // Smooth navigation. Both rows animate the same way: every card travels to
-  // its neighbouring slot, and the card that falls off one end re-enters from
-  // the other end. The top row also morphs size, tilt and height on the way.
-  const go = contextSafe((dir) => {
-    if (busyRef.current || !stageRef.current) return;
-    busyRef.current = true;
-
-    const slots = getSlots(stageRef.current.clientWidth);
-    const from = activeRef.current;
-    const to = (from + dir + N) % N;
-    activeRef.current = to;
-
-    const shift = window.innerWidth * 0.08;
-    const outDur = NAV_DURATION * 0.4;
-    const inDur = NAV_DURATION * 0.6;
-    const out = dir > 0 ? -1 : 1; // direction the wrapping card leaves in
-
-    const tl = gsap.timeline({
-      onComplete: () => {
-        busyRef.current = false;
-      },
-    });
-
-    // ---- Top row ----
-    poseRefs.current.forEach((el, id) => {
-      if (!el) return;
-      const wrap = wrapRefs.current[id];
-      const oldSlot = slotOf(id, from);
-      const newSlot = slotOf(id, to);
-      const s = slots[newSlot];
-      const wrapped = Math.abs(newSlot - oldSlot) > 1;
-
-      if (!wrapped) {
-        tl.to(
-          el,
-          {
-            x: s.x,
-            y: s.y,
-            width: s.w,
-            height: s.h,
-            rotationY: s.rotY,
-            rotationZ: s.rotZ,
-            duration: NAV_DURATION,
-            ease: "power3.inOut",
-          },
-          0
+  useImperativeHandle(ref, () => ({
+    addIntro(tl, at = 0) {
+      const wraps = q("[data-wrap]");
+      gsap.set(wraps, { transformPerspective: 1400 });
+      byGroup(wraps).forEach((targets, group) => {
+        tl.fromTo(
+          targets,
+          { y: 240, opacity: 0, rotationX: 12 },
+          { y: 0, opacity: 1, rotationX: 0, duration: 1.1, ease: "power3.out" },
+          at + group * 0.4
         );
-        tl.set(wrap, { zIndex: s.z }, NAV_DURATION / 2);
-      } else {
-        const currentX = gsap.getProperty(el, "x");
-        tl.to(
-          el,
-          { x: currentX + out * shift, opacity: 0, duration: outDur, ease: "power2.in" },
-          0
-        );
-        tl.set(
-          el,
-          {
-            x: s.x - out * shift,
-            y: s.y,
-            width: s.w,
-            height: s.h,
-            rotationY: s.rotY,
-            rotationZ: s.rotZ,
-          },
-          outDur
-        );
-        tl.set(wrap, { zIndex: s.z }, outDur);
-        tl.to(el, { x: s.x, opacity: 1, duration: inDur, ease: "power3.out" }, outDur);
-      }
-    });
-
-    // ---- Bottom row ----
-    const first = cellRefs.current[0];
-    if (first) {
-      const cw = first.offsetWidth;
-      cellRefs.current.forEach((el, id) => {
-        if (!el) return;
-        const oldSlot = slotOf(id, from);
-        const newSlot = slotOf(id, to);
-        const targetX = (newSlot - id) * cw;
-        const wrapped = Math.abs(newSlot - oldSlot) > 1;
-
-        if (!wrapped) {
-          tl.to(el, { x: targetX, duration: NAV_DURATION, ease: "power3.inOut" }, 0);
-        } else {
-          const currentX = gsap.getProperty(el, "x");
-          tl.to(
-            el,
-            { x: currentX + out * cw * 0.4, opacity: 0, duration: outDur, ease: "power2.in" },
-            0
-          );
-          tl.set(el, { x: targetX - out * cw * 0.4 }, outDur);
-          tl.to(el, { x: targetX, opacity: 1, duration: inDur, ease: "power3.out" }, outDur);
-        }
       });
-    }
-  });
+    },
+
+    addScroll(tl, at = 0) {
+      gsap.set(controlsRef.current, { autoAlpha: 0, y: 12 });
+
+      // Whole carousel glides up into the text slot
+      tl.to(
+        rootRef.current,
+        { y: () => -Math.round(window.innerHeight * 0.17), duration: 1, ease: "sine.inOut" },
+        at + 0.3
+      );
+
+      // Photo -> transparent cutout. The cutout fades in first so the model
+      // never dims mid-fade, then the photo and the card colour dissolve.
+      const cuts = q("[data-cut]");
+      if (cuts.length) {
+        const poses = cuts.map((cut) => cut.parentElement);
+        const photos = poses.map((pose) => pose.querySelector("[data-photo]"));
+        const stagger = { each: 0.08, from: "center" };
+        tl.to(cuts, { opacity: 1, duration: 0.5, ease: "power1.out", stagger }, at + 0.5)
+          .to(photos, { opacity: 0, duration: 0.6, ease: "power1.inOut", stagger }, at + 0.7)
+          .to(poses, { backgroundColor: "rgba(21,23,26,0)", duration: 0.6, ease: "power1.inOut", stagger }, at + 0.7);
+      }
+
+      // Two scroll-driven dials on the root, read by every card's CSS:
+      //   --t (0 -> 1) straightens the tilt as the product strip appears
+      //   --k (0 -> 1) fades in the side/corner blur once the strip is up
+      // Tilt and blur are stored per slot (--ry/--rz/--b), so they keep working
+      // after Prev/Next moves cards to different slots.
+      gsap.set(rootRef.current, { "--t": 0, "--k": 0 });
+      tl.to(rootRef.current, { "--t": 1, duration: 0.9, ease: "power2.inOut" }, at + 0.5);
+      tl.to(rootRef.current, { "--k": 1, duration: 0.7, ease: "power1.inOut" }, at + 1.1);
+
+      tl.to(controlsRef.current, { autoAlpha: 1, y: 0, duration: 0.6, ease: "sine.out" }, at + 0.9);
+    },
+
+    navigate(tl, dir) {
+      const from = active.current;
+      const to = (from + dir + N) % N;
+      active.current = to;
+
+      const slots = getStageSlots();
+      q("[data-pose]").forEach((pose, id) => {
+        const { z, ...target } = slots[slotOf(id, to)];
+        travel(tl, pose, {
+          from: slotOf(id, from),
+          to: slotOf(id, to),
+          dir,
+          target,
+          shift: window.innerWidth * 0.08,
+        });
+        tl.set(pose.parentElement, { zIndex: z }, NAV_DURATION / 2);
+      });
+    },
+  }));
 
   return (
-    <section
-      ref={sectionRef}
-      aria-label="Collection carousel"
-      className={`relative h-screen w-full overflow-hidden bg-[#0a0a0a] text-[#f4f1ee] ${className}`.trim()}
+    <div
+      ref={rootRef}
+      className="absolute inset-x-0 top-0 flex h-[76vh] flex-col justify-end px-6 pt-48 md:px-14 md:pt-56"
     >
-      <style>{FONT_IMPORT}</style>
-
-      {/* White wipe panel: soft leading edge, rises from the bottom on scroll */}
-      <div
-        ref={wipeRef}
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 bottom-0 z-0 h-[calc(100%+7rem)] bg-[linear-gradient(to_bottom,rgba(247,246,244,0)_0,#f7f6f4_7rem)] will-change-transform"
-      />
-
-      {/* Description & Headline: sits just below the fixed navbar */}
-      <div
-        ref={textBlockRef}
-        className="pointer-events-none absolute inset-x-0 top-0 z-10 flex flex-col items-start justify-between gap-4 px-6 pt-24 md:flex-row md:px-14 md:pt-26"
-      >
-        <div
-          ref={descRef}
-          className="max-w-[34ch] font-['Marcellus',Georgia,serif] text-sm italic leading-relaxed opacity-80 lg:text-base"
-        >
-          <SplitChars text={DESC_TEXT} />
-        </div>
-
-        <div
-          ref={titleRef}
-          className="max-w-[14ch] font-['Marcellus',Georgia,serif] text-2xl font-normal uppercase leading-[1.1] tracking-wide md:text-right md:text-4xl lg:text-5xl"
-        >
-          <SplitChars text={TITLE_TEXT} />
-        </div>
-      </div>
-
-      {/* Upper Carousel Stage */}
-      <div
-        ref={topStageRef}
-        className="absolute inset-x-0 top-0 flex h-[76vh] flex-col justify-end px-6 pt-48 md:px-14 md:pt-56"
-      >
-        <div ref={stageRef} className="relative flex-1 perspective:1400px">
-          {list.map((item, id) => (
-            <div
-              key={`card-${id}`}
-              ref={(el) => {
-                wrapRefs.current[id] = el;
-              }}
-              className="absolute left-1/2 top-1/2 h-0 w-0 opacity-0 will-change-transform"
-            >
+      <div ref={stageRef} className="relative flex-1 perspective:1400px">
+        {items.map((item, id) => (
+          <div
+            key={id}
+            data-wrap
+            className="absolute left-1/2 top-1/2 h-0 w-0 opacity-0"
+          >
+            {/* data-pose: GSAP moves/sizes it. data-tilt: CSS tilts + blurs it. */}
+            <div data-pose className="absolute left-0 top-0 will-change-transform">
               <div
-                ref={(el) => {
-                  poseRefs.current[id] = el;
+                data-tilt
+                style={{
+                  transform:
+                    "perspective(1400px) rotate(calc(var(--ry, 0) * (1 - var(--t, 0)) * 1deg)) rotateZ(calc(var(--rz, 0) * (1 - var(--t, 0)) * 1deg))",
+                  filter: "blur(calc(var(--b, 0) * var(--k, 0) * 1px))",
                 }}
-                className="absolute left-0 top-0 overflow-hidden rounded-[18px] bg-[#15171a] will-change-transform backface-visibility:hidden"
+                className="absolute inset-0 overflow-hidden rounded-[18px] bg-[#15171a] backface-visibility:hidden"
               >
                 <img
-                  ref={(el) => {
-                    baseImgRefs.current[id] = el;
-                  }}
+                  data-photo
                   src={item.src}
                   alt={item.alt || ""}
                   draggable={false}
+                  decoding="async"
                   className="absolute inset-0 block h-full w-full select-none object-cover object-top [-webkit-user-drag:none]"
                 />
                 {item.cutout && (
                   <img
-                    ref={(el) => {
-                      cutImgRefs.current[id] = el;
-                    }}
+                    data-cut
                     src={item.cutout}
                     alt=""
                     aria-hidden="true"
                     loading="eager"
+                    decoding="async"
                     draggable={false}
                     className="absolute inset-0 block h-full w-full select-none object-cover object-top opacity-0 [-webkit-user-drag:none]"
                   />
                 )}
               </div>
             </div>
-          ))}
-        </div>
+          </div>
+        ))}
+      </div>
 
-        {/* Right-aligned Prev / Next Navigation Buttons */}
-        <div
-          ref={controlsRef}
-          className="mt-5 flex items-center justify-end gap-2.5"
+      <div ref={controlsRef} className="mt-5 flex items-center justify-end gap-2.5">
+        <button
+          type="button"
+          onClick={onPrev}
+          aria-label="Previous dress"
+          className="flex h-9 w-12 cursor-pointer items-center justify-center rounded-full border border-black/25 bg-white text-black transition-colors hover:border-black hover:bg-black hover:text-white"
         >
-          <button
-            type="button"
-            onClick={() => go(-1)}
-            aria-label="Previous dress"
-            className="flex h-9 w-12 cursor-pointer items-center justify-center rounded-full border border-black/25 bg-white text-black transition-colors hover:border-black hover:bg-black hover:text-white"
-          >
-            <ArrowLeft className="h-4 w-4 stroke-[1.75]" />
-          </button>
-          <button
-            type="button"
-            onClick={() => go(1)}
-            aria-label="Next dress"
-            className="flex h-9 w-12 cursor-pointer items-center justify-center rounded-full border border-black/25 bg-white text-black transition-colors hover:border-black hover:bg-black hover:text-white"
-          >
-            <ArrowRight className="h-4 w-4 stroke-[1.75]" />
-          </button>
-        </div>
+          <ArrowLeft className="h-4 w-4 stroke-[1.75]" />
+        </button>
+        <button
+          type="button"
+          onClick={onNext}
+          aria-label="Next dress"
+          className="flex h-9 w-12 cursor-pointer items-center justify-center rounded-full border border-black/25 bg-white text-black transition-colors hover:border-black hover:bg-black hover:text-white"
+        >
+          <ArrowRight className="h-4 w-4 stroke-[1.75]" />
+        </button>
       </div>
-
-      {/* Bottom Linked Product Strip: cells stay in card order and are slid into
-          their slots with GSAP, so they animate exactly like the top row. */}
-      <div
-        ref={bottomStripRef}
-        className="absolute inset-x-0 bottom-0 z-20 overflow-hidden border-t border-black/10 bg-white text-black"
-      >
-        <div className="grid grid-cols-5 bg-[linear-gradient(to_right,rgba(0,0,0,0.1)_1px,transparent_1px)] bg-length:20%_100%">
-          {list.map((item, id) => {
-            const isLiked = Boolean(likedIds[item.src]);
-            return (
-              <div
-                key={`product-${id}`}
-                ref={(el) => {
-                  cellRefs.current[id] = el;
-                }}
-                className="will-change-transform"
-              >
-                <div
-                  ref={(el) => {
-                    cellInnerRefs.current[id] = el;
-                  }}
-                  className="flex h-full flex-col justify-between p-2.5"
-                >
-                  <div className="relative aspect-4/3 w-full overflow-hidden rounded-lg bg-neutral-100">
-                    <img
-                      src={item.src}
-                      alt={item.alt || item.title}
-                      draggable={false}
-                      className="h-full w-full select-none object-cover object-top"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => toggleLike(item.src)}
-                      aria-label={`Save ${item.title}`}
-                      className="absolute top-2 left-2 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-white/90 text-black shadow-sm transition hover:bg-white"
-                    >
-                      <Heart
-                        className={`h-3.5 w-3.5 ${
-                          isLiked ? "fill-black text-black" : "text-black/80"
-                        }`}
-                      />
-                    </button>
-                  </div>
-
-                  <div className="mt-2 flex items-center justify-between gap-2 px-0.5 text-[10px] md:text-xs">
-                    <span className="truncate font-medium text-neutral-900">
-                      {item.title}
-                    </span>
-                    <span className="shrink-0 font-semibold text-neutral-900">
-                      {item.price}
-                    </span>
-                  </div>
-
-                  <div className="mt-0.5 px-0.5 text-[10px] text-neutral-500 md:text-[11px]">
-                    ★ {item.rating || "4.9"}
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-    </section>
+    </div>
   );
-}
+});
+
+export default Carousel1;
